@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from cachetools import TTLCache, cached
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
@@ -15,6 +16,8 @@ from .heatmasterajax import HeatmasterAjax
 _LOGGER = logging.getLogger(__name__)
 
 DOMAIN="heatmaster_hassio"
+# Ride out brief outages, then stop presenting old readings as current.
+STALE_AFTER_SECONDS = 180
 # Define the entities that expose controller readings and state in Home Assistant.
 SENSOR_LIST = [["Water Temperature", "Temperature", SensorDeviceClass.TEMPERATURE, UnitOfTemperature.FAHRENHEIT],
                ["O2", "o2", "oxygen", "%"],
@@ -46,7 +49,7 @@ class HeatMasterSensor(SensorEntity):
         self._value_key = value_key
         self._unique_id = f"{self._name.lower()}-{self._value_key.replace(' ', '_').lower()}"
         self._value = None
-        self._available = True
+        self._last_seen: float | None = None
         self.hm = heatmaster_data
         self.data = None
         
@@ -67,8 +70,11 @@ class HeatMasterSensor(SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Return True if entity is available."""
-        return self._available
+        """Return False once the controller or this reading has gone stale."""
+        if not _is_fresh(self.hm.last_success):
+            return False
+        # A reading that was never reported is unknown rather than unavailable.
+        return self._last_seen is None or _is_fresh(self._last_seen)
 
     @property
     def native_value(self):
@@ -83,14 +89,12 @@ class HeatMasterSensor(SensorEntity):
         return getattr(self, "_attr_native_unit_of_measurement", None)
 
     def update(self) -> None:
-        """Fetch the shared poll result and mark unavailable values appropriately."""
-        # Distinguish loss of the controller from an individual reading that is
-        # absent in an otherwise valid poll, so entity availability stays meaningful.
+        """Fetch the shared poll result and remember when this reading was seen."""
         self.hm.update()
         data = self.hm.data
         if not data:
-            # Keep the entity available with its last good value through brief
-            # transport failures; otherwise one reset makes HA show unknown.
+            # Keep the last good value through brief transport failures;
+            # `available` turns False if the outage lasts.
             _LOGGER.debug(
                 "Heatmaster entity update: key=%s keeping_last_value=%r reason=no_poll_data",
                 self._value_key,
@@ -99,26 +103,34 @@ class HeatMasterSensor(SensorEntity):
             return
 
         # An omitted field in a partial response also preserves the last good
-        # value, while a present field (including numeric zero) refreshes it.
+        # value for a while; a present field (including numeric zero) refreshes it.
         if self._value_key in data:
             self._value = data[self._value_key]
-            self._available = True
+            self._last_seen = self.hm.last_success
         _LOGGER.debug(
             "Heatmaster entity update: key=%s available=%s present=%s value=%r",
             self._value_key,
-            self._available,
+            self.available,
             self._value_key in data,
             self._value,
         )
+
+def _is_fresh(timestamp: float | None) -> bool:
+    """Return True if a monotonic timestamp is recent enough to trust."""
+    return timestamp is not None and time.monotonic() - timestamp < STALE_AFTER_SECONDS
+
 
 class HeatmasterData:
     def __init__(self, heatmaster_ajax):
         self.heatmaster_ajax = heatmaster_ajax
         self.data = None
+        self.last_success: float | None = None
 
     # Coordinate Home Assistant's per-entity updates around one brief shared
     # polling window, avoiding unnecessary requests to the controller.
     @cached(cache=TTLCache(maxsize=10, ttl=5))
     def update(self):
         self.data = self.heatmaster_ajax.get_data()
+        if self.data:
+            self.last_success = time.monotonic()
         _LOGGER.debug(f"Raw Data from HeatMasterClass: {self.data}")

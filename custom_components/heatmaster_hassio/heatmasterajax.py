@@ -39,9 +39,13 @@ class HeatmasterAjax:
         self.url = f"http://{ip_address}/AJAX"
         self.username = username
         self.password = password
+        # Selects the first screen to request; it is only reported once the
+        # controller has confirmed it.
         self.status = 1
-        self.bypass = "Off"
-        self.alarm = "Off"
+        self._status_confirmed = False
+        # None means the controller has not reported the state yet.
+        self.bypass: str | None = None
+        self.alarm: str | None = None
         self.auth_cookie: dict[str, str] | None = None
         self._session = requests.Session()
         # Keep accepting the old argument so existing callers remain compatible.
@@ -108,6 +112,7 @@ class HeatmasterAjax:
         previous_status = self.status
         status_label = ""
         bypass_label = ""
+        alarm_label = ""
         # Treat alarm and bypass as overlays so they do not erase the operating
         # state needed to choose the next controller screen.
         for item in status_text:
@@ -115,22 +120,30 @@ class HeatmasterAjax:
             value = item.getAttribute("v").strip()
             if "BYPASS" in value.upper() or "BY-PASS" in value.upper():
                 bypass_label = value
+            if "ALARM" in value.upper():
+                alarm_label = value
             if item_id == "1":
                 status_label = value
 
+        recognized = True
         if "Heating" in status_label:
             self.status = 0
-            self.alarm = "Off"
         elif "Idle" in status_label:
             self.status = 1
-            self.alarm = "Off"
         elif "Cold" in status_label:
             self.status = 2
-            self.alarm = "Off"
-        elif "ALARM" in status_label.upper():
+        else:
+            recognized = False
+            if status_label and not alarm_label:
+                _LOGGER.warning("Unrecognized Heatmaster status label: %r", status_label)
+
+        if recognized:
+            self._status_confirmed = True
+        # An alarm can be shown on any line, including next to an operating label.
+        if alarm_label:
             self.alarm = "On"
-        elif status_label:
-            _LOGGER.warning("Unrecognized Heatmaster status label: %r", status_label)
+        elif recognized:
+            self.alarm = "Off"
 
         self.bypass = "On" if bypass_label else "Off"
 
@@ -199,20 +212,37 @@ class HeatmasterAjax:
 
         return payload
 
-    def _parse_payload(self, payload: str) -> tuple[dict[str, str | float], bool]:
-        """Parse a message by XML attribute names and tolerate incomplete data."""
+    def _reported_states(self) -> dict[str, str | float]:
+        """Return the states the controller has reported, omitting assumed ones."""
+        states: dict[str, str | float] = {}
+        if self._status_confirmed:
+            states["Status"] = self._STATUS_LABELS[self.status]
+        if self.alarm is not None:
+            states["Alarm"] = self.alarm
+        if self.bypass is not None:
+            states["Bypass"] = self.bypass
+        if self.status == 2:
+            # Owner confirmed the top damper reads MaxAir during Cold Start.
+            states["Top Damper"] = "MaxAir"
+        return states
+
+    def _parse_payload(self, payload: str) -> tuple[dict[str, str | float] | None, bool]:
+        """Parse a message by XML attribute names and tolerate incomplete data.
+
+        The first item is None when the payload could not be parsed.
+        """
         # Responses can describe a screen transition instead of providing
         # readings; callers need to know when a second poll is required.
         if not payload or not payload.strip():
             _LOGGER.warning("Heatmaster returned an empty AJAX response")
-            return {}, False
+            return None, False
         try:
             document = parseString(payload)
         except (ExpatError, TypeError, ValueError) as err:
             _LOGGER.warning("Heatmaster returned malformed XML: %s", err)
-            return {}, False
+            return None, False
 
-        response: dict[str, str | float] = {"Status": self._STATUS_LABELS[self.status]}
+        response: dict[str, str | float] = {}
         # Screen transitions update the state for the next request; they are not
         # sensor samples and must not be treated as current readings.
         status_tags = document.getElementsByTagName("t")
@@ -230,13 +260,7 @@ class HeatmasterAjax:
                 self._STATUS_LABELS[self.status],
                 status_changed,
             )
-            response["Status"] = self._STATUS_LABELS[self.status]
-            response["Alarm"] = self.alarm
-            response["Bypass"] = self.bypass
-            if self.status == 2:
-                # Owner confirmed the top damper reads MaxAir during Cold Start.
-                response["Top Damper"] = "MaxAir"
-            return response, status_changed
+            return self._reported_states(), status_changed
 
         key_by_id = {
             "0": "Temperature",
@@ -268,10 +292,12 @@ class HeatmasterAjax:
                     value,
                 )
 
-        response["Alarm"] = self.alarm
-        response["Bypass"] = self.bypass
-        if self.status == 2:
-            response["Top Damper"] = "MaxAir"
+        # Readings only arrive when the requested screen matches the operating
+        # state, so they confirm it. A reply without readings confirms nothing.
+        if response:
+            self._status_confirmed = True
+        if response or self.status == 2:
+            response.update(self._reported_states())
         return response, False
 
     def get_data(self) -> dict[str, str | float] | None:
@@ -282,7 +308,7 @@ class HeatmasterAjax:
                 return None
 
             response, status_changed = self._parse_payload(payload)
-            if not response:
+            if response is None:
                 return None
 
             if status_changed:
@@ -321,7 +347,8 @@ class HeatmasterAjax:
                         payload = self._fetch_authenticated_data()
                         if payload is not None:
                             refreshed, _ = self._parse_payload(payload)
-                            retried.update(refreshed)
+                            if refreshed:
+                                retried.update(refreshed)
                     if retried:
                         response.update(retried)
 
