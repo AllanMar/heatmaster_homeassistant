@@ -1,11 +1,12 @@
 {
   "domain": "heatmaster_hassio",
   "name": "Heatmaster for Homeassistant",
+  "config_flow": true,
   "integration_type": "device",
-  "documentation": "",
+  "documentation": "https://github.com/AllanMar/heatmaster_homeassistant",
   "dependencies": [],
   "codeowners": [],
   "requirements": ["cachetools"],
   "iot_class": "local_polling",
-  "version": "0.0.5"
+  "version": "0.1.0"
 }

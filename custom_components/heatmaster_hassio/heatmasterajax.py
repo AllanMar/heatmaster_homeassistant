@@ -11,6 +11,8 @@ from xml.parsers.expat import ExpatError
 
 import requests
 
+from .const import DEFAULT_PASSWORD
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -31,7 +33,7 @@ class HeatmasterAjax:
         self,
         ip_address: str,
         username: str = "Web User",
-        password: str = "heatmaster",
+        password: str = DEFAULT_PASSWORD,
         no_login: bool = False,
     ) -> None:
         """Initialize without network I/O; login lazily on the first poll."""
@@ -47,16 +49,20 @@ class HeatmasterAjax:
         self.bypass: str | None = None
         self.alarm: str | None = None
         self.auth_cookie: dict[str, str] | None = None
+        # Why the last login failed: "cannot_connect" or "invalid_auth".
+        self.login_error: str | None = None
         self._session = requests.Session()
         # Keep accepting the old argument so existing callers remain compatible.
         self._no_login = no_login
 
-    def login(self) -> bool:
+    def login(self, retry: bool = True) -> bool:
         """Perform the original two-step challenge, with bounded retries."""
+        delays = self._RETRY_DELAYS if retry else ()
         # Authentication is deferred until polling so setup does not depend on
         # the controller being reachable, and can be repeated after session expiry.
         self.auth_cookie = None
-        for attempt in range(len(self._RETRY_DELAYS) + 1):
+        for attempt in range(len(delays) + 1):
+            self.login_error = "cannot_connect"
             try:
                 challenge = self._session.post(
                     self.url,
@@ -80,20 +86,22 @@ class HeatmasterAjax:
                 login_response.raise_for_status()
                 login_fields = login_response.text.strip().split(",")
                 if len(login_fields) < 2 or login_fields[0] != "700" or not login_fields[1]:
+                    self.login_error = "invalid_auth"
                     raise ValueError("Malformed LOGO! login response")
 
                 self.auth_cookie = {"Security-Hint": login_fields[1]}
+                self.login_error = None
                 _LOGGER.info("Login for Heatmaster at %s succeeded", self.ip_address)
                 return True
             except (requests.exceptions.RequestException, ValueError) as err:
                 _LOGGER.warning(
                     "Heatmaster login attempt %s/%s failed: %s",
                     attempt + 1,
-                    len(self._RETRY_DELAYS) + 1,
+                    len(delays) + 1,
                     err,
                 )
-                if attempt < len(self._RETRY_DELAYS):
-                    time.sleep(self._RETRY_DELAYS[attempt])
+                if attempt < len(delays):
+                    time.sleep(delays[attempt])
         return False
 
     def _generate_server_challenge(self, server_key: int) -> int:

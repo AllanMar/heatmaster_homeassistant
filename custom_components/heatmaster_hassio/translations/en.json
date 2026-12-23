@@ -1,0 +1,36 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to your Heatmaster boiler",
+        "description": "The boiler's LOGO! controller must be on your network.",
+        "data": {
+          "host": "IP address",
+          "password": "Web User password"
+        },
+        "data_description": {
+          "host": "For example 192.168.1.50. Reserve it in your router so it does not change.",
+          "password": "Leave this as it is unless the controller's web password was changed."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the boiler connection",
+        "data": {
+          "host": "IP address",
+          "password": "Web User password"
+        },
+        "data_description": {
+          "password": "Leave empty to keep the current password."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No LOGO! controller answered at this address.",
+      "invalid_auth": "The controller answered but did not accept the login. Check the password."
+    },
+    "abort": {
+      "already_configured": "This boiler is already set up.",
+      "reconfigure_successful": "The boiler connection was updated."
+    }
+  }
+}

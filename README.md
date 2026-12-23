@@ -16,13 +16,15 @@ Currently this integration is not part of the default list in HACS so you will n
 * Open HACS menu
 * Select integrations option
 * Open the kebab menu at the top right and select `Custom Repositories`
-* Paste `https://github.com/LelandP/heatmaster_homeassistant` in the repository feild
+* Paste `https://github.com/AllanMar/heatmaster_homeassistant` in the repository feild
 * Select `integration` for Category
 * Finally Click ADD
 
-Once Home Assistant restarts you will need to add the following to your `Configuration.yaml`
-```
-sensor:
-  - platform: heatmaster_hassio
-    ip: <IP Address Here>
-```
+Restart Home Assistant, then:
+
+* Go to Settings > Devices & services > Add integration
+* Search for `Heatmaster`
+* Enter the boiler's IP address
+
+Leave the password as it is unless the controller's web password was changed.
+To change the address later, use Reconfigure in the integration's menu.

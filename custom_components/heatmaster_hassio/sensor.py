@@ -6,27 +6,52 @@ import time
 
 from cachetools import TTLCache, cached
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.const import UnitOfTemperature
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
+from .const import DOMAIN
 from .heatmasterajax import HeatmasterAjax
 
 _LOGGER = logging.getLogger(__name__)
 
-DOMAIN="heatmaster_hassio"
 # Ride out brief outages, then stop presenting old readings as current.
 STALE_AFTER_SECONDS = 180
 # Define the entities that expose controller readings and state in Home Assistant.
 SENSOR_LIST = [["Water Temperature", "Temperature", SensorDeviceClass.TEMPERATURE, UnitOfTemperature.FAHRENHEIT],
-               ["O2", "o2", "oxygen", "%"],
+               ["O2", "o2", None, "%"],
                # This can be the text "MaxAir" during Cold Start, not only a percentage.
                ["Top Damper", "Top Damper", None, None],
-               ["Bottom Damper", "Bot Damper", "damper_pos", "%"],
-               ["Furnace Status", "Status", "status", None],
+               ["Bottom Damper", "Bot Damper", None, "%"],
+               ["Furnace Status", "Status", None, None],
                ["Boiler Alarm", "Alarm", None, None],
                ["Boiler Bypass", "Bypass", None, None]]
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the sensors of a boiler added through the UI."""
+    host = entry.data[CONF_HOST]
+    hm_data = HeatmasterData(HeatmasterAjax(host, password=entry.data[CONF_PASSWORD]))
+    device_info = DeviceInfo(
+        identifiers={(DOMAIN, entry.entry_id)},
+        name=entry.title,
+        manufacturer="Heatmaster",
+        configuration_url=f"http://{host}",
+    )
+    async_add_entities(
+        [
+            HeatMasterSensor(hm_data, *data, entry_id=entry.entry_id, device_info=device_info)
+            for data in SENSOR_LIST
+        ],
+        update_before_add=True,
+    )
+
 
 def setup_platform(
     hass: HomeAssistant,
@@ -34,20 +59,35 @@ def setup_platform(
     add_entities: AddEntitiesCallback,
     discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
-    """Set up the sensor platform."""
+    """Set up the sensors from configuration.yaml, kept for existing installs."""
     # A single shared data source keeps all sensors on the same controller poll.
     hm_data = HeatmasterData(HeatmasterAjax(config["ip"]))
     sensors = [HeatMasterSensor(hm_data, data[0], data[1], data[2], data[3]) for data in SENSOR_LIST]
     add_entities(sensors)
 
 class HeatMasterSensor(SensorEntity):
-    """Representation of a Sensor configured via legacy YAML."""
+    """A reading or state of the boiler."""
 
-    def __init__(self, heatmaster_data, name, value_key, device_class, unit_of_mesurement):
+    def __init__(
+        self,
+        heatmaster_data,
+        name,
+        value_key,
+        device_class,
+        unit_of_mesurement,
+        entry_id=None,
+        device_info=None,
+    ):
         super().__init__()
         self._name = f"{DOMAIN} {name}"
         self._value_key = value_key
         self._unique_id = f"{self._name.lower()}-{self._value_key.replace(' ', '_').lower()}"
+        if entry_id is not None:
+            # Added through the UI: named after its device, and unique per boiler.
+            self._name = name
+            self._unique_id = f"{entry_id}-{value_key.replace(' ', '_').lower()}"
+            self._attr_has_entity_name = True
+            self._attr_device_info = device_info
         self._value = None
         self._last_seen: float | None = None
         self.hm = heatmaster_data
